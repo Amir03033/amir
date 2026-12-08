@@ -58,6 +58,12 @@
     x-data="{ mobileOpen: false }"
     class="overflow-x-hidden"
 >
+@if (\App\Support\SiteOffline::active())
+    {{-- Only signed-in admins get this far while the site is offline (see SiteOffline middleware). --}}
+    <div class="fixed inset-x-0 bottom-0 z-[100] bg-red-600 px-4 py-2 text-center text-sm font-medium text-white">
+        Site is offline: alleen jij ziet dit. <a href="{{ url('/admin') }}" class="underline">Weer online zetten</a>
+    </div>
+@endif
 <a href="#main" class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[100] focus:rounded-lg focus:bg-scope-accent focus:px-4 focus:py-2 focus:text-ink-bg">{{ __('messages.nav.skip') }}</a>
 
 <div class="pointer-events-none fixed inset-0 -z-10 bg-[radial-gradient(50%_40%_at_85%_-5%,rgb(110_156_247/.07),transparent),radial-gradient(40%_35%_at_5%_0%,rgb(74_222_128/.04),transparent)]"></div>
