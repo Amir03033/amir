@@ -2,16 +2,20 @@
 
 ## Updating the site
 
-One-time setup, as root, on the VPS (adjust the path to where the site lives):
+You only need root. No other server user or `sudo -u` is involved.
+
+**One-time setup.** Log in as root and run this (replace the path with your site's folder):
 
 ```bash
-sudo bash /var/www/amir/deploy/update.sh --install
+cd /var/www/your-site
+git -c safe.directory="$PWD" pull      # gets the update script onto the server
+bash deploy/update.sh --install         # adds the `amir-update` command and runs a first update
 ```
 
-After that, every update is one command:
+**Every update after that:**
 
 ```bash
-sudo amir-update
+amir-update
 ```
 
 It runs these steps:
@@ -23,9 +27,12 @@ It runs these steps:
 5. Runs `php artisan migrate --force`, then rebuilds the caches (`optimize`, `filament:optimize`) and restarts the queue.
 6. Reloads PHP-FPM so OPcache picks up the new code, then takes the site out of maintenance mode.
 
-The script runs every step as the user that owns the site folder, not as root, so file permissions stay correct.
+Every step runs as root. At the end, the files go back to the owner they had before the update, and
+`storage/` and `bootstrap/cache` stay writable for the web server. If the site folder belongs to another
+user, git would normally refuse to work in it as root ("dubious ownership"). The script allows this only
+while it runs, so no global git setting changes.
 
-Options: `--branch NAME`, `--force`, `--skip-assets`. Set `APP_DIR=/path` or `APP_USER=name` to override the detected values.
+Options: `--branch NAME`, `--force`, `--skip-assets`. Set `APP_DIR=/path` to override the detected folder.
 
 ## Taking the site offline temporarily
 

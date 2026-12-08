@@ -3,20 +3,20 @@
 # Update the live site on the VPS to the latest code from GitHub.
 #
 # Run as root:
-#   sudo bash /path/to/site/deploy/update.sh            # one-off
-#   sudo bash /path/to/site/deploy/update.sh --install  # once: adds the `amir-update` command
-#   amir-update                                          # from then on, from anywhere
+#   bash /path/to/site/deploy/update.sh --install   # once: adds `amir-update`, then updates
+#   amir-update                                      # from then on, from anywhere
 #
 # Options:
 #   --branch NAME   branch to deploy (default: the branch the server is on, usually main)
 #   --force         rebuild even when there are no new commits
 #   --skip-assets   skip the npm build (only PHP/Blade changes)
-#   --install       install the `amir-update` command in /usr/local/bin and exit
+#   --install       install the `amir-update` command in /usr/local/bin, then update
 #   -h, --help      show this help
 #
-# Every step runs as the user who owns the site files (not as root), so file
-# ownership stays correct. Visitors see Laravel's maintenance page during the
-# update; it is lifted again even if a step fails.
+# Everything runs as root; no other server user is needed. Afterwards the files
+# get their original owner back (storage/ and bootstrap/cache stay writable for
+# the web server). Visitors see Laravel's maintenance page during the update;
+# it is lifted again even if a step fails.
 
 set -Eeuo pipefail
 
@@ -42,8 +42,8 @@ while [[ $# -gt 0 ]]; do
             [[ $EUID -eq 0 ]] || die "run as root: sudo bash $SCRIPT_PATH --install"
             chmod +x "$SCRIPT_PATH"
             ln -sf "$SCRIPT_PATH" /usr/local/bin/amir-update
-            ok "Installed: run 'amir-update' as root to update the site in $APP_DIR."
-            exit 0 ;;
+            ok "Installed: from now on run 'amir-update' as root. Running a first update now."
+            FORCE=1; shift ;;
         -h|--help) sed -n '2,20p' "$SCRIPT_PATH" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown option: $1 (see --help)" ;;
     esac
@@ -52,44 +52,52 @@ done
 [[ $EUID -eq 0 ]] || die "run this as root (sudo amir-update)."
 [[ -f "$APP_DIR/artisan" && -d "$APP_DIR/.git" ]] || die "$APP_DIR is not the site's git checkout. Set APP_DIR=/path/to/site."
 
-APP_USER="${APP_USER:-$(stat -c '%U' "$APP_DIR")}"
-APP_HOME="$(getent passwd "$APP_USER" | cut -d: -f6)"
 cd "$APP_DIR"
 
-# Run a command as the site owner, in the site directory.
-as_app() {
-    if [[ "$APP_USER" == "root" ]]; then
-        (cd "$APP_DIR" && "$@")
-    else
-        runuser -u "$APP_USER" -- env HOME="${APP_HOME:-$APP_DIR}" PATH="$PATH" bash -c 'cd "$0" && exec "$@"' "$APP_DIR" "$@"
-    fi
-}
-artisan() { as_app php artisan "$@"; }
+# Remember who owns the files now, so root-created files can be handed back afterwards.
+SITE_OWNER="$(stat -c '%U:%G' "$APP_DIR")"
+WEB_OWNER="$(stat -c '%U:%G' "$APP_DIR/storage")"   # the user PHP writes as (e.g. www-data)
 
-echo "Site:   $APP_DIR"
-echo "Owner:  $APP_USER"
+# Root may work in a folder owned by another user (otherwise git refuses: "dubious ownership").
+# Done with a temporary `git` wrapper first in PATH, so git calls made by composer (which
+# clears GIT_CONFIG_* variables) are covered too. Only for this run; nothing global changes.
+REAL_GIT="$(command -v git)"
+SHIM_DIR="$(mktemp -d)"
+printf '#!/bin/sh\nexec "%s" -c safe.directory="*" "$@"\n' "$REAL_GIT" > "$SHIM_DIR/git"
+chmod +x "$SHIM_DIR/git"
+export PATH="$SHIM_DIR:$PATH"
+export COMPOSER_ALLOW_SUPERUSER=1
+artisan() { php artisan "$@"; }
+
+fix_permissions() {
+    [[ "$SITE_OWNER" == "root:root" ]] || chown -R "$SITE_OWNER" "$APP_DIR"
+    chown -R "$WEB_OWNER" "$APP_DIR/storage" "$APP_DIR/bootstrap/cache"
+}
+
+echo "Site:      $APP_DIR"
+echo "Files:     $SITE_OWNER  (storage: $WEB_OWNER)"
 
 # --- 1. what is new? ---
 bold "Checking GitHub for new code"
-[[ -n "$BRANCH" ]] || BRANCH="$(as_app git rev-parse --abbrev-ref HEAD)"
+[[ -n "$BRANCH" ]] || BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 [[ "$BRANCH" != "HEAD" ]] || die "the checkout is not on a branch; use --branch main"
 
-if [[ -n "$(as_app git status --porcelain --untracked-files=no)" ]]; then
-    as_app git status --short --untracked-files=no
+if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+    git status --short --untracked-files=no
     die "there are local changes on the server (above). Commit, stash or discard them first; nothing was changed."
 fi
 
-as_app git fetch --prune origin "$BRANCH"
-OLD_REV="$(as_app git rev-parse HEAD)"
-NEW_REV="$(as_app git rev-parse "origin/$BRANCH")"
+git fetch --prune origin "$BRANCH"
+OLD_REV="$(git rev-parse HEAD)"
+NEW_REV="$(git rev-parse "origin/$BRANCH")"
 
-if [[ "$OLD_REV" == "$NEW_REV" && "$FORCE" -eq 0 && "$(as_app git rev-parse --abbrev-ref HEAD)" == "$BRANCH" ]]; then
+if [[ "$OLD_REV" == "$NEW_REV" && "$FORCE" -eq 0 && "$(git rev-parse --abbrev-ref HEAD)" == "$BRANCH" ]]; then
     ok "Already up to date ($BRANCH @ ${OLD_REV:0:7}). Use --force to rebuild anyway."
     exit 0
 fi
 
 echo "Incoming on $BRANCH:"
-as_app git --no-pager log --oneline --no-decorate "$OLD_REV..$NEW_REV" || true
+git --no-pager log --oneline --no-decorate "$OLD_REV..$NEW_REV" || true
 
 # --- 2. maintenance mode, always lifted again on exit ---
 WAS_DOWN=0
@@ -99,10 +107,12 @@ finish() {
     if [[ $WAS_DOWN -eq 0 && -f "$APP_DIR/storage/framework/down" ]]; then
         artisan up >/dev/null 2>&1 || true
     fi
+    fix_permissions || true
+    rm -rf "$SHIM_DIR"
     if [[ $code -ne 0 ]]; then
         printf '\033[31m\nUpdate FAILED (exit %s). Maintenance mode was lifted; read the error above.\033[0m\n' "$code" >&2
-        printf 'Previous version: %s  (roll back: cd %s && sudo -u %s git reset --hard %s, then run amir-update --force)\n' \
-            "${OLD_REV:0:7}" "$APP_DIR" "$APP_USER" "${OLD_REV:0:7}" >&2
+        printf 'Previous version: %s  (roll back: cd %s && git -c safe.directory=\"$PWD\" reset --hard %s && amir-update --force)\n' \
+            "${OLD_REV:0:7}" "$APP_DIR" "${OLD_REV:0:7}" >&2
     fi
 }
 trap finish EXIT
@@ -112,19 +122,19 @@ bold "Maintenance mode on"
 
 # --- 3. code + dependencies ---
 bold "Pulling $BRANCH"
-if [[ "$(as_app git rev-parse --abbrev-ref HEAD)" != "$BRANCH" ]]; then
-    as_app git checkout "$BRANCH"
+if [[ "$(git rev-parse --abbrev-ref HEAD)" != "$BRANCH" ]]; then
+    git checkout "$BRANCH"
 fi
-as_app git merge --ff-only "origin/$BRANCH"
+git merge --ff-only "origin/$BRANCH"
 
 bold "Installing PHP packages"
-as_app composer install --no-dev --optimize-autoloader --no-interaction --no-progress
+composer install --no-dev --optimize-autoloader --no-interaction --no-progress
 
 if [[ $SKIP_ASSETS -eq 0 ]]; then
     if command -v npm >/dev/null 2>&1; then
         bold "Building CSS/JS"
-        as_app npm install --no-audit --no-fund --loglevel=error
-        as_app npm run build
+        npm install --no-audit --no-fund --loglevel=error
+        npm run build
     else
         warn "npm not found: skipping the asset build (install Node.js, or build locally)."
     fi
