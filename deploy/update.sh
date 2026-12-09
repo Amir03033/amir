@@ -98,16 +98,22 @@ if [[ $MODE == plesk ]]; then
     [[ -n "$DOMAIN" ]] || die "could not tell the domain from $APP_DIR; use --domain example.com"
 
     if [[ -z "$REPO" ]]; then
-        mapfile -t REPOS < <(find "/var/www/vhosts/$DOMAIN/git" -mindepth 1 -maxdepth 1 -name '*.git' -type d 2>/dev/null)
+        # Plesk's own list is the truth ("Domain name  Repository name  Type" + one row per repo);
+        # other *.git folders on disk may be leftovers that Plesk does not know about.
+        PLESK_LIST="$(plesk ext git --list -domain "$DOMAIN" 2>/dev/null || true)"
+        mapfile -t REPOS < <(awk -v d="$DOMAIN" '$1 == d && $2 != "" {print $2}' <<< "$PLESK_LIST")
         if [[ ${#REPOS[@]} -eq 1 ]]; then
-            REPO_PATH="${REPOS[0]}"
-            REPO="$(basename "$REPO_PATH")"
+            REPO="${REPOS[0]}"
         else
-            plesk ext git --list -domain "$DOMAIN" 2>/dev/null || true
-            die "found ${#REPOS[@]} Git repositories for $DOMAIN; say which one with --repo NAME (see the list above or Plesk > Git)."
+            echo "$PLESK_LIST"
+            die "found ${#REPOS[@]} Plesk Git repositories for $DOMAIN; say which one with --repo NAME (see the list above or Plesk > Git)."
         fi
-    elif [[ -d "/var/www/vhosts/$DOMAIN/git/$REPO" ]]; then
+    fi
+    # Where Plesk keeps that repository (used only to show what's new; optional).
+    if [[ -d "/var/www/vhosts/$DOMAIN/git/$REPO" ]]; then
         REPO_PATH="/var/www/vhosts/$DOMAIN/git/$REPO"
+    else
+        REPO_PATH="$(find "/var/www/vhosts/$DOMAIN" -maxdepth 3 -type d -name "$REPO" 2>/dev/null | head -1 || true)"
     fi
 fi
 
@@ -150,15 +156,17 @@ echo "Files:  $FILE_OWNER (storage: $WEB_OWNER)"
 # --- 1. what is new? ---
 bold "Checking GitHub for new code"
 if [[ $MODE == plesk ]]; then
-    rev() { { [[ -n "$REPO_PATH" ]] && git --git-dir="$REPO_PATH" rev-parse --short HEAD 2>/dev/null; } || echo "?"; }
-    OLD_REV="$(rev)"
+    # Fingerprint of all branches in Plesk's copy: it changes when the fetch brings anything new.
+    refs() { { [[ -n "$REPO_PATH" ]] && git --git-dir="$REPO_PATH" for-each-ref --format='%(objectname)' refs/heads 2>/dev/null | sort | sha1sum; } || echo "?"; }
+    latest() { { [[ -n "$REPO_PATH" ]] && git --git-dir="$REPO_PATH" log -1 --all --format='%h' 2>/dev/null; } || echo "?"; }
+    OLD_REFS="$(refs)"; OLD_REV="$(latest)"
     plesk ext git --fetch -domain "$DOMAIN" -name "$REPO"
-    NEW_REV="$(rev)"
-    if [[ "$OLD_REV" != "?" && "$OLD_REV" == "$NEW_REV" && $FORCE -eq 0 ]]; then
+    NEW_REFS="$(refs)"; NEW_REV="$(latest)"
+    if [[ "$OLD_REFS" != "?" && "$OLD_REFS" == "$NEW_REFS" && $FORCE -eq 0 ]]; then
         ok "Already up to date ($OLD_REV). Use --force to deploy and rebuild anyway."
         rm -rf "$SHIM_DIR"; exit 0
     fi
-    [[ "$OLD_REV" == "?" ]] || git --git-dir="$REPO_PATH" --no-pager log --oneline --no-decorate "$OLD_REV..$NEW_REV" 2>/dev/null || true
+    [[ "$OLD_REV" == "?" ]] || git --git-dir="$REPO_PATH" --no-pager log --oneline --no-decorate --all "^$OLD_REV" 2>/dev/null || true
 else
     [[ -n "$BRANCH" ]] || BRANCH="$(git rev-parse --abbrev-ref HEAD)"
     [[ "$BRANCH" != "HEAD" ]] || die "the checkout is not on a branch; use --branch main"
