@@ -225,6 +225,9 @@ if [[ $SKIP_ASSETS -eq 0 ]]; then
         warn "npm not found: skipping the asset build (install Node.js, e.g. the Plesk Node.js extension)."
     fi
 fi
+# Every page loads the built CSS/JS; without them the whole site (admin too) answers 500.
+[[ -f public/build/manifest.json ]] || die "public/build/manifest.json is missing, so every page would give a 500 error.
+Install Node.js (Plesk: Extensions > Node.js, or: apt install nodejs npm) and run amir-update --force."
 
 # --- 4. database + caches ---
 bold "Running database migrations"
