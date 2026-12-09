@@ -2,17 +2,27 @@
 
 ## Updating the site
 
-You only need root. No other server user or `sudo -u` is involved.
+You only need root. The script detects your setup on its own:
 
-**One-time setup.** Log in as root and run this (replace the path with your site's folder):
+- **Plesk Git (your setup).** Plesk keeps the repository in `/var/www/vhosts/<domain>/git/` and copies the
+  files into the site, so the site folder has no `.git`. The script asks Plesk to fetch from GitHub and deploy
+  (`plesk ext git --fetch` and `--deploy`), then builds the site.
+- **Plain git checkout.** If the site folder is itself a git repository, the script pulls it directly.
 
-```bash
-cd /var/www/your-site
-git -c safe.directory="$PWD" pull      # gets the update script onto the server
-bash deploy/update.sh --install         # adds the `amir-update` command and runs a first update
-```
+### One-time setup (Plesk)
 
-**Every update after that:**
+1. In Plesk, go to **Websites & Domains > Git** and click **Pull now**, then **Deploy now**, so this script
+   reaches the server.
+2. Log in to the server over SSH as root and run this (replace the domain, and use `httpdocs` or whichever
+   folder Plesk deploys to):
+
+   ```bash
+   bash /var/www/vhosts/your-domain.nl/httpdocs/deploy/update.sh --install
+   ```
+
+   That adds the `amir-update` command and runs a first update.
+
+### Every update after that
 
 ```bash
 amir-update
@@ -20,19 +30,25 @@ amir-update
 
 It runs these steps:
 
-1. Fetches GitHub, shows the new commits, and stops if there's nothing new. Use `--force` to rebuild anyway.
-2. Stops if there are uncommitted changes on the server, so nothing gets overwritten.
-3. Turns on Laravel's maintenance page. It's turned off again even if a step fails.
-4. Runs `git merge --ff-only`, `composer install --no-dev`, and `npm install` + `npm run build`.
-5. Runs `php artisan migrate --force`, then rebuilds the caches (`optimize`, `filament:optimize`) and restarts the queue.
-6. Reloads PHP-FPM so OPcache picks up the new code, then takes the site out of maintenance mode.
+1. Fetches from GitHub, shows the new commits, and stops if there's nothing new. Use `--force` to run anyway.
+2. Turns on Laravel's maintenance page. It's turned off again even if a step fails.
+3. Gets the new code: Plesk deploys it, or plain git runs `git merge --ff-only`.
+4. Runs `composer install --no-dev`, and `npm install` + `npm run build`.
+5. Runs `php artisan migrate --force`, then rebuilds the caches and restarts the queue.
+6. Reloads PHP-FPM (`plesk-php83-fpm` or similar), then takes the site out of maintenance mode.
 
-Every step runs as root. At the end, the files go back to the owner they had before the update, and
-`storage/` and `bootstrap/cache` stay writable for the web server. If the site folder belongs to another
-user, git would normally refuse to work in it as root ("dubious ownership"). The script allows this only
-while it runs, so no global git setting changes.
+On Plesk the script uses the PHP version set for your domain (`/opt/plesk/php/8.x`), and Plesk's own Composer
+and Node.js if they aren't on the PATH. Files that root creates are handed back to the site's owner.
 
-Options: `--branch NAME`, `--force`, `--skip-assets`. Set `APP_DIR=/path` to override the detected folder.
+Options:
+
+- `--domain example.nl` and `--repo name.git`: use these if it can't detect your domain or repository.
+  It finds the repository automatically when the domain has only one.
+- `--force` and `--skip-assets`.
+- Environment overrides: `APP_DIR=/path` and `PHP_BIN=/opt/plesk/php/8.3/bin/php`.
+
+**Tip:** in Plesk's Git settings, set the deployment mode to **Manual**. Otherwise Plesk deploys new code by
+itself before the build steps have run.
 
 ## Taking the site offline temporarily
 
