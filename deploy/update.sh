@@ -62,6 +62,11 @@ done
 [[ -f "$APP_DIR/artisan" ]] || die "$APP_DIR is not the site folder (no artisan file). Set APP_DIR=/path/to/site."
 cd "$APP_DIR"
 
+# The version this script last built successfully. "Up to date" means that version is built,
+# not just fetched (Plesk's "Pull now"/"Deploy now" fetch and copy code, but don't build it).
+STATE_FILE="$APP_DIR/storage/framework/last-update"
+BUILT_REV="$(cat "$STATE_FILE" 2>/dev/null || true)"
+
 # Remember who owns the files now, so files root creates can be handed back afterwards.
 FILE_OWNER="$(stat -c '%U:%G' "$APP_DIR/artisan")"
 WEB_OWNER="$(stat -c '%U:%G' "$APP_DIR/storage")"   # the user PHP writes as
@@ -162,7 +167,7 @@ if [[ $MODE == plesk ]]; then
     OLD_REFS="$(refs)"; OLD_REV="$(latest)"
     plesk ext git --fetch -domain "$DOMAIN" -name "$REPO"
     NEW_REFS="$(refs)"; NEW_REV="$(latest)"
-    if [[ "$OLD_REFS" != "?" && "$OLD_REFS" == "$NEW_REFS" && $FORCE -eq 0 ]]; then
+    if [[ "$OLD_REFS" != "?" && "$OLD_REFS" == "$NEW_REFS" && "$BUILT_REV" == "$NEW_REV" && $FORCE -eq 0 ]]; then
         ok "Already up to date ($OLD_REV). Use --force to deploy and rebuild anyway."
         rm -rf "$SHIM_DIR"; exit 0
     fi
@@ -177,7 +182,7 @@ else
     git fetch --prune origin "$BRANCH"
     OLD_REV="$(git rev-parse --short HEAD)"
     NEW_REV="$(git rev-parse --short "origin/$BRANCH")"
-    if [[ "$OLD_REV" == "$NEW_REV" && $FORCE -eq 0 && "$(git rev-parse --abbrev-ref HEAD)" == "$BRANCH" ]]; then
+    if [[ "$OLD_REV" == "$NEW_REV" && "$BUILT_REV" == "$NEW_REV" && $FORCE -eq 0 && "$(git rev-parse --abbrev-ref HEAD)" == "$BRANCH" ]]; then
         ok "Already up to date ($BRANCH @ $OLD_REV). Use --force to rebuild anyway."
         rm -rf "$SHIM_DIR"; exit 0
     fi
@@ -262,5 +267,6 @@ else
 fi
 
 echo
+echo "$NEW_REV" > "$STATE_FILE"
 ok "Updated: $OLD_REV -> $NEW_REV"
 artisan site:offline status || true
